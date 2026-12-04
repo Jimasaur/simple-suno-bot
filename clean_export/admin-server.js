@@ -1,131 +1,106 @@
-const express = require('express');
-const path = require('path');
-const fs = require('fs');
-const app = express();
-const PORT = 3000;
+// Admin page: metrics, logs and live settings.
+// It has no password, so it listens on this machine only (127.0.0.1) unless ADMIN_HOST says otherwise.
+const express = require("express");
+const path = require("path");
+const fs = require("fs");
+const { state, VALID_VOICES, MAX_PERSONA_CHARS } = require("./state");
 
-// Middleware
-app.use(express.json());
-app.use(express.static('public'));
-
-// Store metrics and logs
-let metrics = {
-  totalPlays: 0,
-  linksPlayed: [],
-  chatMessages: 0,
-  ttsRequests: 0,
-  startTime: Date.now()
-};
-
-let logs = [];
+const PORT = Number(process.env.ADMIN_PORT) || 3999;
+const HOST = process.env.ADMIN_HOST || "127.0.0.1";
+const METRICS_FILE = path.join(__dirname, "metrics.json");
 const MAX_LOGS = 500;
+const MAX_LINKS = 100;
+const startedAt = Date.now();
 
-// Load existing metrics if available
+const freshMetrics = () => ({ totalPlays: 0, linksPlayed: [], chatMessages: 0, ttsRequests: 0 });
+
+let metrics = freshMetrics();
 try {
-  if (fs.existsSync('./metrics.json')) {
-    metrics = JSON.parse(fs.readFileSync('./metrics.json', 'utf8'));
+  if (fs.existsSync(METRICS_FILE)) {
+    metrics = { ...freshMetrics(), ...JSON.parse(fs.readFileSync(METRICS_FILE, "utf8")) };
   }
 } catch (e) {
-  console.log('No existing metrics found, starting fresh');
+  console.log("Could not read metrics.json, starting fresh:", e.message);
 }
 
-// API endpoints
-app.get('/api/metrics', (req, res) => {
-  res.json({
-    ...metrics,
-    uptime: Date.now() - metrics.startTime
+let logs = [];
+
+function saveMetrics() {
+  fs.writeFile(METRICS_FILE, JSON.stringify(metrics, null, 2), (err) => {
+    if (err) console.error("Could not save metrics:", err.message);
   });
+}
+
+function addLog(level, message) {
+  const entry = { timestamp: new Date().toISOString(), level: level === "error" ? "error" : "info", message: String(message) };
+  (entry.level === "error" ? console.error : console.log)(`[${entry.level}] ${entry.message}`);
+  logs.push(entry);
+  if (logs.length > MAX_LOGS) logs.shift();
+}
+
+function incrementMetric(metric, data = {}) {
+  if (metric === "play") {
+    metrics.totalPlays++;
+    metrics.linksPlayed.push({ url: data.url, title: data.title, timestamp: new Date().toISOString() });
+    if (metrics.linksPlayed.length > MAX_LINKS) metrics.linksPlayed.shift();
+  } else if (metric === "chat") {
+    metrics.chatMessages++;
+  } else if (metric === "tts") {
+    metrics.ttsRequests++;
+  }
+  saveMetrics();
+}
+
+const app = express();
+app.use(express.json({ limit: "32kb" }));
+app.use(express.static(path.join(__dirname, "public")));
+
+app.get("/api/metrics", (req, res) => {
+  res.json({ ...metrics, uptime: Date.now() - startedAt });
 });
 
-app.get('/api/logs', (req, res) => {
-  res.json({ logs: logs.slice(-100) }); // Return last 100 logs
+app.get("/api/logs", (req, res) => {
+  res.json({ logs: logs.slice(-100) });
 });
 
-app.get('/api/config', (req, res) => {
-  res.json({
-    systemPrompt: global.botSystemPrompt || "You are a helpful assistant. Always respond super concisely.",
-    currentVoice: global.botCurrentVoice || "alloy"
-  });
+app.get("/api/config", (req, res) => {
+  res.json({ systemPrompt: state.systemPrompt, currentVoice: state.voice });
 });
 
-app.post('/api/config', (req, res) => {
-  const { systemPrompt, currentVoice } = req.body;
-
+app.post("/api/config", (req, res) => {
+  const { systemPrompt, currentVoice } = req.body || {};
   if (systemPrompt !== undefined) {
-    global.botSystemPrompt = systemPrompt;
+    if (typeof systemPrompt !== "string" || !systemPrompt.trim() || systemPrompt.length > MAX_PERSONA_CHARS) {
+      return res.status(400).json({ error: `System prompt must be 1-${MAX_PERSONA_CHARS} characters.` });
+    }
   }
-
-  if (currentVoice !== undefined) {
-    global.botCurrentVoice = currentVoice;
+  if (currentVoice !== undefined && !VALID_VOICES.includes(currentVoice)) {
+    return res.status(400).json({ error: `Voice must be one of: ${VALID_VOICES.join(", ")}` });
   }
-
-  res.json({ success: true, systemPrompt: global.botSystemPrompt, currentVoice: global.botCurrentVoice });
+  if (systemPrompt !== undefined) state.systemPrompt = systemPrompt.trim();
+  if (currentVoice !== undefined) state.voice = currentVoice;
+  addLog("info", "Settings changed on the admin page");
+  res.json({ success: true, systemPrompt: state.systemPrompt, currentVoice: state.voice });
 });
 
-app.post('/api/clear-logs', (req, res) => {
+app.post("/api/clear-logs", (req, res) => {
   logs = [];
   res.json({ success: true });
 });
 
-app.post('/api/reset-metrics', (req, res) => {
-  metrics = {
-    totalPlays: 0,
-    linksPlayed: [],
-    chatMessages: 0,
-    ttsRequests: 0,
-    startTime: Date.now()
-  };
+app.post("/api/reset-metrics", (req, res) => {
+  metrics = freshMetrics();
   saveMetrics();
   res.json({ success: true });
 });
 
-// Save metrics periodically
-function saveMetrics() {
-  fs.writeFileSync('./metrics.json', JSON.stringify(metrics, null, 2));
+function startAdmin() {
+  const server = app.listen(PORT, HOST, () => {
+    addLog("info", `Admin page at http://${HOST === "0.0.0.0" ? "localhost" : HOST}:${PORT}`);
+  });
+  // A busy port should not stop the bot itself.
+  server.on("error", (err) => addLog("error", `Admin page not started: ${err.message}`));
+  return server;
 }
 
-setInterval(saveMetrics, 60000); // Save every minute
-
-// Expose functions for the bot to call
-global.adminAddLog = (level, message) => {
-  const logEntry = {
-    timestamp: new Date().toISOString(),
-    level,
-    message
-  };
-  logs.push(logEntry);
-  if (logs.length > MAX_LOGS) {
-    logs.shift();
-  }
-};
-
-global.adminIncrementMetric = (metric, data) => {
-  switch(metric) {
-    case 'play':
-      metrics.totalPlays++;
-      metrics.linksPlayed.push({
-        url: data.url,
-        title: data.title,
-        timestamp: new Date().toISOString()
-      });
-      // Keep only last 100 links
-      if (metrics.linksPlayed.length > 100) {
-        metrics.linksPlayed.shift();
-      }
-      break;
-    case 'chat':
-      metrics.chatMessages++;
-      break;
-    case 'tts':
-      metrics.ttsRequests++;
-      break;
-  }
-  saveMetrics();
-};
-
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Admin panel running at http://localhost:${PORT}`);
-  global.adminAddLog('info', `Admin server started on port ${PORT}`);
-});
-
-module.exports = { app };
+module.exports = { app, startAdmin, addLog, incrementMetric };

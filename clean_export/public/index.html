@@ -598,6 +598,13 @@
         // Auto-refresh
         let autoRefresh;
 
+        // Track titles, links and log lines come from Discord users: show them as text, never as HTML.
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[ch]));
+        }
+
         function formatUptime(ms) {
             const seconds = Math.floor(ms / 1000);
             const minutes = Math.floor(seconds / 60);
@@ -624,9 +631,9 @@
                 if (data.linksPlayed && data.linksPlayed.length > 0) {
                     linksList.innerHTML = data.linksPlayed.reverse().map(link => `
                         <div class="link-item">
-                            <div class="link-title">🎵 ${link.title || 'Unknown Track'}</div>
-                            <div class="link-url">🔗 ${link.url}</div>
-                            <div class="link-time">⏰ ${new Date(link.timestamp).toLocaleString()}</div>
+                            <div class="link-title">🎵 ${escapeHtml(link.title || 'Unknown Track')}</div>
+                            <div class="link-url">🔗 ${escapeHtml(link.url)}</div>
+                            <div class="link-time">⏰ ${escapeHtml(new Date(link.timestamp).toLocaleString())}</div>
                         </div>
                     `).join('');
                 } else {
@@ -645,9 +652,9 @@
                 const logContainer = document.getElementById('logContainer');
                 if (data.logs && data.logs.length > 0) {
                     logContainer.innerHTML = data.logs.map(log => `
-                        <div class="log-entry ${log.level}">
-                            <span class="log-timestamp">${new Date(log.timestamp).toLocaleTimeString()}</span>
-                            <span>${log.message}</span>
+                        <div class="log-entry ${log.level === 'error' ? 'error' : 'info'}">
+                            <span class="log-timestamp">${escapeHtml(new Date(log.timestamp).toLocaleTimeString())}</span>
+                            <span>${escapeHtml(log.message)}</span>
                         </div>
                     `).join('');
                     logContainer.scrollTop = logContainer.scrollHeight;
@@ -682,7 +689,10 @@
                     body: JSON.stringify({ systemPrompt, currentVoice })
                 });
 
-                if (response.ok) {
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({}));
+                    alert('❌ ' + (err.error || 'Error saving configuration'));
+                } else {
                     const successMsg = document.getElementById('configSuccess');
                     successMsg.classList.add('show');
                     setTimeout(() => successMsg.classList.remove('show'), 3000);

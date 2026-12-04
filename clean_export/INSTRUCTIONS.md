@@ -1,71 +1,37 @@
 # Simple Suno Bot - Raspberry Pi Setup Guide
 
-This folder contains everything you need to run the bot on your Raspberry Pi (or any other server), except for the sensitive `.env` file and the `node_modules` which you will install there.
+Works on a 64-bit Raspberry Pi OS (or any Linux box).
 
-## 1. Transfer files
-
-Move this entire folder to your Raspberry Pi.
-(If you are using this for GitHub, simply upload the contents of this folder to your repository).
-
-## 2. Prerequisites on Raspberry Pi
-
-You need Node.js installed. We recommend Node 18 or newer.
-Run this on your Pi to check if you have it:
+## 1. Install Node.js 22.12+ and git
 
 ```bash
-node -v
+node -v   # needs v22.12 or newer
 ```
 
-If not installed, search for "Install Node.js on Raspberry Pi" (usually `sudo apt update && sudo apt install nodejs npm` works, or using `nvm` is even better).
-
-## 3. Installation
-
-Open a terminal inside this folder on your Pi and run:
+If it's missing or older, install Node 22 from NodeSource (the Debian/Raspberry Pi OS package is too old):
 
 ```bash
-npm install
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs git
 ```
 
-This will download all the dependencies (the `node_modules` folder).
-_Note: This might take a few minutes on a Pi, especially for `ffmpeg-static`._
-
-## 4. Configuration
-
-1. Rename `.env.example` to `.env`:
-   ```bash
-   mv .env.example .env
-   ```
-2. Open `.env` and paste your actual API keys (Diskord Token and OpenAI Key).
-   ```bash
-   nano .env
-   ```
-   (Press `Ctrl+X`, then `Y`, then `Enter` to save).
-
-## 5. Install System Dependencies (Important for Audio)
-
-The bot uses FFMPEG for audio. While `ffmpeg-static` is included in the dependencies, Raspberry Pi architecture (ARM) sometimes has issues with the pre-built binaries.
-It is HIGHLY recommended to install ffmpeg globally on the Pi:
+## 2. Run the setup script
 
 ```bash
-sudo apt update
-sudo apt install ffmpeg
+curl -fsSLO https://raw.githubusercontent.com/Jimasaur/simple-suno-bot/main/setup.sh
+bash setup.sh
 ```
 
-## 6. Running the Bot
+It installs the bot to `~/simple-suno-bot`, asks for your Discord token and OpenAI key one at a time,
+and offers to start the bot now and on every boot. `npm ci` can take a few minutes on a Pi.
 
-To start the bot:
+## 3. Day to day
 
 ```bash
-node index.js
+systemctl --user status simple-suno-bot     # is it running?
+journalctl --user -u simple-suno-bot -f     # live logs
+systemctl --user restart simple-suno-bot    # after editing ~/simple-suno-bot/clean_export/.env
+bash setup.sh                               # update to the latest code (keeps your .env)
 ```
 
-### Keep it running (Optional)
-
-If you want the bot to run 24/7 even after you close the terminal, install `pm2`:
-
-```bash
-sudo npm install -g pm2
-pm2 start index.js --name suno-bot
-pm2 save
-pm2 startup
-```
+If the bot stops when you log out, run once: `sudo loginctl enable-linger $USER`.
